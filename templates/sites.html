@@ -1,0 +1,20 @@
+{% extends 'base.html' %}{% block content %}
+<section class="pad"><div class="row"><h2>{{'Edit source' if edit else 'Add a source'}}</h2>{% if edit %}<a href="/sites">Cancel</a>{% else %}<form action="/starter" method="post">{{csrf()}}<button>Add starter sources</button></form>{% endif %}</div>
+<form action="/sites/save" method="post" id="site">{{csrf()}}<input type="hidden" name="id" value="{{edit.id if edit else ''}}">
+<div class="grid three"><label>Platform<select name="kind" id="kind">{% for k,v in kinds.items() %}{% if not edit or k==edit.kind %}<option value="{{k}}">{{v}}</option>{% endif %}{% endfor %}</select></label>
+<label>Display name<input required name="name" maxlength="120" placeholder="React jobs in India" value="{{edit.name if edit else ''}}"></label>
+<label>Matching resume<select name="resume_id"><option value="">Use default</option>{% for r in resumes %}<option value="{{r.id}}" {{'selected' if edit and r.id==edit.resume_id}}>{{r.name}}</option>{% endfor %}</select></label></div>
+<label>Source URL<input name="url" type="url" required value="{{edit.url if edit else ''}}" id="address"></label><p id="hint"></p>
+<div id="wellfound"><div class="grid two"><label>Wellfound email<input type="email" name="account" autocomplete="off" value="{{edit.account if edit else ''}}"></label><label>Password {{'· saved' if edit and edit.secret}}<input type="password" name="password" autocomplete="new-password" placeholder="Optional for public scans"></label></div>
+{% if edit and edit.secret %}<label class="check"><input type="checkbox" name="clear">Remove stored login</label>{% endif %}
+<label class="check"><input type="checkbox" name="auto" {{'checked' if edit and edit.auto}}>Allow automatic applications from this search using my current Wellfound profile and resume</label>
+<p>Make sure your profile matches the selected resume. Settings controls live submission.</p></div>
+<button class="primary">{{'Save changes' if edit else 'Add source'}}</button></form></section>
+<section><div class="pad"><h2>Saved sources</h2><p>Public boards scan directly. Alert sources use the AutoApplier Gmail label or manual entry.</p></div>
+{% for s in sites %}<article><div class="row"><a class="jobtitle" href="{{s.url}}" target="_blank" rel="noreferrer">{{s.name}}</a><span class="tag {{'ready' if s.enabled}}">{{'Enabled' if s.enabled else 'Paused'}}</span></div>
+<p>{{kinds[s.kind]}} · {{'Auto-apply eligible' if s.auto else 'Scan only' if s.kind in ['wellfound','greenhouse','lever','ashby'] else 'Manual' if s.kind=='other' else 'Alerts / manual'}} · {{(resumes|selectattr('id','equalto',s.resume_id)|first).name if s.resume_id else 'Default resume'}}{% if s.account %} · {{s.account}}{% endif %}</p>
+<p>{{s.last.strftime('%d %b %H:%M · ') if s.last else ''}}{{s.message}}</p>
+<div class="actions"><a class="button" href="/sites?edit={{s.id}}">Edit</a><form method="post" action="/sites/{{s.id}}/toggle">{{csrf()}}<button>{{'Pause' if s.enabled else 'Enable'}}</button></form>
+{% if s.kind=='wellfound' and s.enabled %}<form method="post" action="/sites/{{s.id}}/check" data-wait="Checking…">{{csrf()}}<button>Check form without sending</button></form>{% endif %}
+<form method="post" action="/sites/{{s.id}}/delete" data-confirm="Remove this source and its sign-in details? Job history stays available.">{{csrf()}}<button class="danger">Remove</button></form></div>
+</article>{% else %}<div class="empty">No sources yet. Add a listing URL above or try the starter sources.</div>{% endfor %}</section>{% endblock %}

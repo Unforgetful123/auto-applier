@@ -1,0 +1,17 @@
+data/
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+*.py[cod]
+*.db*
+*.pdf
+*.docx
+*.key
+.key
+.vercel/
+*.log
+*.zip
+.pytest_cache/
+

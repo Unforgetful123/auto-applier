@@ -1,0 +1,17 @@
+{% extends 'base.html' %}{% block content %}
+{% macro check(k,label) %}<label class="check"><input type="checkbox" name="{{k}}" {{'checked' if p[k]}}>{{label}}</label>{% endmacro %}
+<form method="post">{{csrf()}}<section class="pad"><h2>Matching preferences</h2><p>Separate terms with commas. Roles match phrases in the title. Review these defaults before enabling submissions.</p>
+<label>Target roles<textarea name="roles" rows="2" required>{{p.roles}}</textarea></label>
+<div class="grid two"><label>Local cities<input name="locations" value="{{p.locations}}"></label><label>Remote eligibility regions<input name="remote" value="{{p.remote}}"></label></div>
+<label>Exclude from titles and company names<input name="exclude" value="{{p.exclude}}"></label>
+<div class="grid three"><label>Experience in years<input type="number" min="0" max="60" required name="years" value="{{p.years}}"></label><label>Minimum match %<input type="number" min="1" max="100" required name="cutoff" value="{{p.cutoff}}"></label><label>Annual salary floor in ₹<input type="number" name="floor" min="0" max="999999999" required value="{{p.floor}}"></label></div>
+<p>Only full-time jobs qualify for live applications. A zero salary floor disables salary screening. With a floor set, unclear pay goes to review.</p></section>
+<section class="pad"><h2>Automation</h2><p>Browser · {{mode}}. {{'Vercel runs the schedule after production deployment.' if cloud else 'Local scheduling requires scheduler.py to stay running.'}}</p>
+{{check('scheduled','Run the morning scan daily')}}<label>Maximum daily submission attempts, 1 to 5<input type="number" name="cap" min="1" max="5" required value="{{p.cap}}"></label>
+<label>Wellfound introduction<textarea name="note" rows="4" placeholder="Use {role} and {company} to personalize your message.">{{p.note}}</textarea></label>
+<p>The browser uses your existing Wellfound profile. Forms with extra questions are held for review. Confirm your profile and resume on Wellfound before going live.</p>
+{{check('live','Enable real submissions for the selected Wellfound source')}}<p>Scan now always previews. Live batches can send applications without another prompt during scheduled runs.</p></section>
+<section class="pad"><h2>Gmail reports & alerts</h2><p>Reports go to the sending account. Use a Google app password. Leave it blank to keep the saved value.</p><div class="grid two"><label>Gmail address<input type="email" name="email" value="{{p.email}}"></label><label>Gmail app password {{'· saved' if p.mailkey}}<input name="app_password" type="password" autocomplete="new-password"></label></div>
+{{check('reports','Email the daily summary in the evening')}}{{check('alerts','Read job alerts from my AutoApplier Gmail label')}}{% if p.mailkey %}{{check('clear','Remove stored mail password')}}{% endif %}<p>{{p.mail_status}}</p></section>
+<div class="actions"><button class="primary">Save settings</button><button type="submit" form="mailtest">Send test using saved settings</button></div></form>
+<form id="mailtest" action="/test-email" method="post">{{csrf()}}</form>{% endblock %}

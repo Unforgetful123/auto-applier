@@ -1,0 +1,8 @@
+<div class="joblist">{% for j in jobs %}<article>
+<div class="jobtop"><div><a class="jobtitle" href="{{j.url}}" target="_blank" rel="noopener noreferrer">{{j.title}}</a><p>{{j.company}} · {{j.location or 'Location unspecified'}}</p></div><div class="score">{{j.score}}%</div></div>
+<div class="meta"><span class="tag {{j.status}}">{{statuses[j.status]}}</span><span>{{j.source}}</span><span>{{j.changed.strftime('%d %b %Y · %H:%M')}}</span></div>
+{% if j.reference %}<p class="proof">{{j.reference}}</p>{% endif %}
+<details><summary>Match details & actions</summary><p>{{j.reason}}</p><p>Resume · {{j.document}}</p>{% if j.detail.get('description') %}<p class="desc">{{j.detail.description[:2200]}}</p>{% endif %}
+{% if j.status!='applied' %}<form action="/jobs/{{j.id}}" method="post" class="actions">{{csrf()}}
+{% if j.status!='manual' %}<button name="action" value="manual">Mark applied manually</button>{% endif %}{% if j.status!='skipped' %}<button name="action" value="skipped">Dismiss</button>{% endif %}<button name="action" value="review">Keep for manual review</button></form>{% endif %}</details>
+</article>{% else %}<div class="empty">No jobs match these filters.</div>{% endfor %}</div>

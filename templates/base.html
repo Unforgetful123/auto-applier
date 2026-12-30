@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{title}} · Auto-Applier</title><link rel="stylesheet" href="/static/style.css"><script defer src="/static/ui.js"></script></head>
+<body>
+{% macro csrf() %}<input type="hidden" name="_csrf" value="{{session.csrf}}">{% endmacro %}
+{% macro mark() %}<span class="brand"><svg width="34" height="34" viewBox="0 0 34 34" fill="none" aria-hidden="true"><rect width="34" height="34" rx="10" fill="#a9f4cd"/><path d="M7 24 16.9 8 27 24h-5l-5.1-8.5L12 24Z" fill="#143d35"/><circle cx="17" cy="23" r="2.2" fill="#143d35"/></svg>Auto-Applier</span>{% endmacro %}
+{% if session.owner %}<header><div class="wrap top">{{mark()}}<nav>{% for path,label in [('/','Overview'),('/sites','Job sources'),('/resumes','Resumes'),('/reports','Reports'),('/settings','Settings')] %}<a class="{{'active' if path==request.path}}" href="{{path}}">{{label}}</a>{% endfor %}</nav><form method="post" action="/logout">{{csrf()}}<button class="sign">Sign out</button></form></div></header>{% endif %}
+<main class="wrap">
+{% if session.owner %}<div class="row heading"><div><div class="eyebrow">{{ clock.strftime('%A, %d %B %Y') }} · IST</div><h1>{{title}}</h1></div>
+<form action="/scan" method="post" data-wait="Scanning…">{{csrf()}}<button class="primary" name="action" value="scan"><span aria-hidden="true">↻</span> Scan now</button></form></div>{% endif %}
+{% for cat,msg in get_flashed_messages(with_categories=true) %}<div class="flash {{cat}}" role="status">{{msg}}</div>{% endfor %}
+{% block content %}{% endblock %}
+</main></body></html>

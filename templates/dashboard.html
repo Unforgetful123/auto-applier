@@ -1,0 +1,11 @@
+{% extends "base.html" %}{% block content %}
+<div class="grid stats">{% for k,title in [('ready','Ready'),('review','Needs review'),('uncertain','Verify submission'),('applied','Confirmed')] %}<a href="/reports?status={{k}}"><span class="dot {{k}}"></span>{{title}}<strong>{{counts.get(k,0)}}</strong></a>{% endfor %}</div>
+<div class="columns"><div>
+{% if not res or not sites %}<section class="banner"><div class="eyebrow">GET STARTED</div><h2>Start your first search</h2><p>Choose a resume and a source. A scan ranks jobs without sending applications.</p><div class="actions">{% if not res %}<a class="button light" href="/resumes">Upload resume</a>{% endif %}{% if not sites %}<form action="/starter" method="post">{{csrf()}}<button class="light">Add starter sources</button></form>{% endif %}</div></section>{% endif %}
+<section><div class="row pad"><h2>Review queue</h2><a href="/reports">All jobs →</a></div>{% if jobs %}{% include 'jobs.html' %}{% else %}<div class="empty">No jobs waiting for review.<br>Use Scan now to check your sources.</div>{% endif %}</section>
+</div><aside><section class="pad"><div class="row"><h2>Automation</h2><a href="/settings">Edit</a></div>
+{% for k,v in [('Daily scan',p.scheduled),('Live submissions',p.live),('Evening email',p.reports)] %}<div class="line"><span>{{k}}</span><b class="tag {{ 'applied' if v }}">{{'On' if v else 'Off'}}</b></div>{% endfor %}
+<p>{{'Cloud deployment' if cloud else 'Local mode · run the scheduler separately'}} · Browser {{mode}}</p>
+{% if p.live %}<form action="/scan" method="post" data-confirm="Start a live batch? Eligible applications can be submitted immediately." data-wait="Running…">{{csrf()}}<button name="action" value="apply" class="primary">Run live batch</button></form>{% endif %}</section>
+<section class="pad"><h2>Latest activity</h2><p>{{p.last_scan.strftime('%d %b · %H:%M IST') if p.last_scan else 'Waiting for first scan'}}</p><strong>{{p.scan_status}}</strong><p>{{p.mail_status}}</p><div class="line"><a href="/resumes">{{ res.name if res else 'Choose a resume →' }}</a></div><a href="/sites">{{sites|length}} sources →</a></section></aside></div>
+{% endblock %}
