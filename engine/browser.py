@@ -1,7 +1,8 @@
-"""Only the Wellfound profile + note flow is eligible for browser submission."""
+"""Wellfound listing inspection and separately authorized applications. Revision 3."""
 
 import os
 import re
+import time
 from contextlib import contextmanager
 from urllib.parse import urlsplit
 
@@ -111,12 +112,12 @@ class ListingReview(Review):
 
 
 _PREVIOUS = re.compile(
-    r"^(?:(?:you(?:'ve| have) )?(?:already )?applied(?: for this (?:job|role))?"
+    r"^(?:[✓✔]\s*)?(?:(?:you(?:'ve| have) )?(?:already )?applied(?: for this (?:job|role))?"
     r"|(?:your )?application (?:has been |was )?(?:successfully )?(?:sent|submitted)"
     r"(?: successfully)?|you have successfully applied)[.!]?$", re.I
 )
 _RECEIPT = re.compile(
-    r"^(?:(?:your )?application (?:has been |was )?(?:successfully )?"
+    r"^(?:[✓✔]\s*)?(?:(?:your )?application (?:has been |was )?(?:successfully )?"
     r"(?:sent|submitted)(?: successfully)?|you have successfully applied)[.!]?$",
     re.I,
 )
@@ -146,7 +147,28 @@ def _verify_identity(page, job):
         raise ListingReview("Employer mismatch.")
 
 
+class Queued(Review):
+    """A pending application must never be retried automatically."""
+
+
+_UNDO = re.compile(r"^Undo(?:\s*[·•:–-]?\s*\d+:\d{2})?$", re.I)
+_PENDING = re.compile(
+    r"your application .{0,180}will be sent (?:in|within)\b", re.I
+)
+
+
+def _pending(page):
+    return (
+        page.get_by_role("button", name=_UNDO).count()
+        or page.get_by_text(_UNDO).filter(visible=True).count()
+        or _PENDING.search(" ".join(page.locator("body").inner_text().split()))
+    )
+
+
 def _check_prior(page):
+    if _pending(page):
+        raise ListingReview("Pending application or Undo timer visible. Check Wellfound Applied. Do not retry.")
+
     # A link to the general applications tab is not a job's status.
     # Treat visible standalone labels, disabled buttons and unclear cases
     # as reasons to stop. Do not infer that an application was confirmed.
@@ -163,9 +185,9 @@ def _check_prior(page):
             link.innerText.trim().toLowerCase() === 'applied';
         }""")
         if not nav_tab:
-            raise ListingReview("Possible prior application. Verify this role in Wellfound.")
+            raise ListingReview("Applied indicator visible. Check this role in Wellfound Applied. Do not retry.")
     if page.get_by_role("button", name=_PREVIOUS).count():
-        raise ListingReview("Possible prior application. Verify this role in Wellfound.")
+        raise ListingReview("Applied indicator visible. Check this role in Wellfound Applied. Do not retry.")
 
 
 def _check_dialog(dialog):
@@ -179,8 +201,8 @@ def _check_dialog(dialog):
         raise ListingReview("Extra questions or ambiguous form. Finish manually.")
 
 
-def submit(page, job, note, before_send):
-    """None means a preview. No reservation or send action occurs in that mode."""
+def _inspect(page, job):
+    """Read the listing only. Never open, fill or submit an application here."""
     if not re.fullmatch(r"https://wellfound\.com/jobs/\d+[-\w]*", job.url):
         raise ListingReview("Unsupported application URL.")
     response = page.goto(job.url, wait_until="domcontentloaded")
@@ -230,15 +252,61 @@ def submit(page, job, note, before_send):
         raise ListingReview("No unambiguous Apply Now button for this role.")
     _verify_identity(page, job)
     _check_prior(page)
-    eligible[0].click()
-    _verify_path(page, job)
-    dialog = page.locator(_DIALOG)
-    try:
-        dialog.first.wait_for(timeout=6000)
-    except PlaywrightTimeout:
+    return eligible[0]
+
+
+def preview(page, job):
+    """Return a status only, never a locator capable of clicking Apply."""
+    _inspect(page, job)
+    return "Apply Now visible. Listing check only. No application form opened."
+
+
+def _result(page, job, allow_form):
+    # A queued notice can appear on the company page after a redirect.
+    # Never click Undo, video prompts, or another Apply button.
+    deadline = time.monotonic() + 9
+    while time.monotonic() < deadline:
+        check(page)
+        if _pending(page):
+            raise Queued("Wellfound shows a pending application. Check Applied after the Undo timer ends. Do not retry.")
         _verify_path(page, job)
-        _check_prior(page)
-        raise ListingReview("No supported application dialog. Check the role manually.")
+        receipt = page.get_by_text(_RECEIPT).filter(visible=True)
+        if receipt.count() == 1:
+            return receipt.first.inner_text()[:120]
+        if allow_form and page.locator(_DIALOG).count() == 1:
+            if page.locator(_DIALOG).locator("textarea:visible").count() == 1:
+                return None
+        page.wait_for_timeout(200)
+    raise Review("No final confirmation after an application action. Check Wellfound Applied. Do not retry.")
+
+
+def submit(page, job, note, before_send):
+    # Compatibility with older callers. None always takes the read-only path.
+    if before_send is None:
+        return preview(page, job)
+    if not callable(before_send) or not note.strip():
+        raise Review("Live permission or saved introduction missing.")
+    apply = _inspect(page, job)
+    # Bind the existing element. A changed button must not be targeted again.
+    button = apply.element_handle()
+    if not button or not button.is_enabled() or not button.is_visible():
+        raise ListingReview("Apply button changed.")
+    _verify_identity(page, job)
+    _check_prior(page)
+    # The FIRST click can submit immediately, without a text form.
+    # Commit the attempt before clicking so a crash cannot cause a retry.
+    revalidate = before_send()
+    _verify_identity(page, job)
+    _check_prior(page)
+    if button.inner_text().strip().lower() != "apply now":
+        raise Review("The Apply button changed. Verify manually.")
+    button.click()
+    proof = _result(page, job, allow_form=True)
+    if proof:
+        return proof
+    _verify_path(page, job)
+    _check_prior(page)
+    dialog = page.locator(_DIALOG)
     _check_dialog(dialog)
     field = dialog.locator("textarea:visible")
     if field.count() != 1 or not note.strip():
@@ -256,16 +324,12 @@ def submit(page, job, note, before_send):
     _verify_path(page, job)
     _check_dialog(dialog)
     _check_prior(page)
-    receipt = page.get_by_text(_RECEIPT).filter(visible=True)
-    if before_send is None:
-        return "Supported form found. Stopped before Send Application."
-    before_send()
+    if callable(revalidate):
+        revalidate()
     _verify_path(page, job)
     _check_dialog(dialog)
     _check_prior(page)
     if field.input_value() != message:
         raise Review("Introduction changed. Verify manually.")
     button.click()
-    receipt.first.wait_for(state="visible", timeout=9000)
-    _verify_path(page, job)
-    return receipt.first.inner_text()[:120]
+    return _result(page, job, allow_form=False)
