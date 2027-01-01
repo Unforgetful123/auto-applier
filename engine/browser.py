@@ -111,7 +111,7 @@ def submit(page, job, note, before_send):
         raise Review("Unsupported application URL.")
     page.goto(job.url, wait_until="domcontentloaded")
     check(page)
-        from playwright.sync_api import TimeoutError as PlaywrightTimeout
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
     label = f"{job.company} — {job.title}"
     path = urlsplit(page.url).path.rstrip("/")
