@@ -35,7 +35,7 @@ ROOT = Path(__file__).resolve().parent
 load_dotenv(ROOT / ".env")
 app = Flask(__name__, static_folder="public/static", static_url_path="/static")
 cloud = bool(os.getenv("VERCEL"))
-url = os.getenv("DATABASE_URL", "")
+url = os.getenv("DATABASE_URL", "postgresql://postgres.llejsewjnptiivtkvhai:Supabase%402027@aws-1-ap-northeast-1.pooler.supabase.com:6543/postgres")
 if cloud and (
     not url.startswith(("postgres://", "postgresql://", "postgresql+psycopg://"))
     or not all(

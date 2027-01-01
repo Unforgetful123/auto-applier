@@ -216,7 +216,13 @@ def detail(j, markup):
         loc = j["location"]
         if d.get("jobLocationType") == "TELECOMMUTE" and remote:
             loc = "Remote · " + remote
-        months = (d.get("experienceRequirements") or {}).get("monthsOfExperience")
+        experience = d.get("experienceRequirements")
+        if isinstance(experience, str) and experience.strip().lower() == "no requirements":
+            months = 0
+        elif isinstance(experience, dict) or not experience:
+            months = (experience or {}).get("monthsOfExperience")
+        else:
+            return dict(j, verified=False)
         return dict(
             j,
             title=d["title"],

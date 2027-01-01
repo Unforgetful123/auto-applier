@@ -134,7 +134,7 @@ def assess(j, res, p):
             if (
                 not timedelta(0)
                 <= datetime.now(timezone.utc) - posted
-                <= timedelta(days=30)
+                <= timedelta(days=45)
             ):
                 hold.append("Check posting date")
         except (KeyError, ValueError, TypeError):
