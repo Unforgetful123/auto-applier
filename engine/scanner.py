@@ -105,33 +105,85 @@ def attempt(job, site, p, page):
     db.session.commit()
 
 
+def _hold_for_review(job, reason):
+    # Nonempty references are preserved by record() on subsequent scans.
+    # Do not overwrite an owner's concurrent decision or a live attempt.
+    held = Job.query.filter(
+        Job.id == job.id, Job.status == "ready", Job.attempted.is_(None),
+        db.or_(Job.reference == "", Job.reference.is_(None)),
+    ).update({
+        Job.status: "review", Job.changed: now(),
+        Job.reference: "Manual review only. " + reason,
+    }, synchronize_session=False)
+    db.session.commit()
+    return bool(held)
+
+
 def check_form(site):
+    """One login, at most three candidates. Live submission is never requested."""
+    if site.kind != "wellfound" or not site.enabled:
+        return "Enable a Wellfound source first."
     if browser.browser_mode() == "Off" or not site.secret or not site.account:
         return "Configure the browser and save a Wellfound login first."
-    job = (
-        Job.query.filter_by(source_id=site.id, status="ready")
-        .order_by(Job.score.desc())
-        .first()
-    )
-    if not job or not prefs().note.strip():
-        return "Scan for a Ready job and save your introduction first."
+    if not prefs().note.strip():
+        return "Save your introduction first."
     owner = acquire("scan", 600)
     if not owner:
-        return "Scan in progress."
+        return "A scan or check is in progress."
     try:
-        if not acquire("check-" + str(now().date()), 90000):
-            return "Daily browser check already used."
-        with browser.session() as page:
-            browser.login(page, site)
-            msg = browser.submit(page, job, prefs().note, None)
-    except Exception as err:
-        msg = (
-            str(err)
-            if isinstance(err, browser.Review)
-            else "Browser check interrupted. Check the connection or form manually."
-        )
+        return _preview_batch(site)
     finally:
+        db.session.rollback()
         release(owner)
+
+
+def _preview_batch(site):
+    jobs = (
+        Job.query.filter(
+            Job.source_id == site.id, Job.status == "ready",
+            Job.attempted.is_(None), db.or_(Job.reference == "", Job.reference.is_(None)),
+        )
+        .order_by(Job.score.desc(), Job.id.asc())
+        .limit(3).all()
+    )
+    if not jobs:
+        return "No Ready jobs for this source. See Reports or run Scan now."
+    # Only previews use this timer. Never clear or change live/report guards.
+    if not acquire("wellfound-form-preview", 120):
+        return "Wait two minutes from the last form check, then retry. No application sent."
+    results = []
+    success = False
+    step = "Cloudflare or local browser startup"
+    try:
+        deadline = time.monotonic() + 85
+        with browser.session() as page:
+            step = "Wellfound sign-in"
+            browser.login(page, site)
+            for job in jobs:
+                if time.monotonic() >= deadline:
+                    results.append("Time limit reached. Run another check later.")
+                    break
+                db.session.refresh(job)
+                if job.status != "ready" or job.reference or job.attempted:
+                    continue
+                label = f"#{job.id} {job.company[:60]} — {job.title[:95]}"
+                step = "opening " + label
+                try:
+                    outcome = browser.submit(page, job, prefs().note, None)
+                except browser.ListingReview as exc:
+                    if _hold_for_review(job, str(exc)):
+                        results.append(f"{label} — {exc} Moved to Needs review.")
+                    continue
+                results.append(f"{label} — {outcome}")
+                success = True
+                break
+    except browser.Review as exc:
+        results.append(f"Stopped during {step}. {exc}")
+    except Exception:
+        db.session.rollback()
+        results.append(f"Interrupted during {step}. Check the browser connection or form manually.")
+    prefix = "Preview passed." if success else "Preview incomplete."
+    msg = f"{prefix} No application sent. " + " | ".join(results or ["No eligible job remained."])
     site.message = msg
     db.session.commit()
     return msg

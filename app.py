@@ -461,7 +461,8 @@ def check_site(i):
     site = db.get_or_404(Site, i)
     if site.kind != "wellfound" or not site.enabled:
         abort(400)
-    flash(scanner.check_form(site))
+    message = scanner.check_form(site)
+    flash(message, "success" if message.startswith("Preview passed.") else "bad")
     return redirect("/sites")
 
 

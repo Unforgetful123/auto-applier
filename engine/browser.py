@@ -5,7 +5,7 @@ import re
 from contextlib import contextmanager
 from urllib.parse import urlsplit
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import sync_playwright, TimeoutError as PlaywrightTimeout
 
 from database import unlock
 from engine.match import norm
@@ -106,116 +106,166 @@ def login(page, site):
         raise Review("Sign-in incomplete.")
 
 
-def submit(page, job, note, before_send):
-    if not re.fullmatch(r"https://wellfound\.com/jobs/\d+[-\w]*", job.url):
-        raise Review("Unsupported application URL.")
-    page.goto(job.url, wait_until="domcontentloaded")
-    check(page)
-    from playwright.sync_api import TimeoutError as PlaywrightTimeout
+class ListingReview(Review):
+    """Only this job needs review. Session-wide errors must stop the batch."""
 
-    label = f"{job.company} — {job.title}"
+
+_PREVIOUS = re.compile(
+    r"^(?:(?:you(?:'ve| have) )?(?:already )?applied(?: for this (?:job|role))?"
+    r"|(?:your )?application (?:has been |was )?(?:successfully )?(?:sent|submitted)"
+    r"(?: successfully)?|you have successfully applied)[.!]?$", re.I
+)
+_RECEIPT = re.compile(
+    r"^(?:(?:your )?application (?:has been |was )?(?:successfully )?"
+    r"(?:sent|submitted)(?: successfully)?|you have successfully applied)[.!]?$",
+    re.I,
+)
+_DIALOG = "[role=dialog]:visible, dialog:visible, [aria-modal=true]:visible"
+
+
+def _verify_path(page, job):
+    check(page)
     path = urlsplit(page.url).path.rstrip("/")
-
+    if path in ("/login", "/users/sign_in") or page.locator("input[type=password]:visible").count():
+        raise Review("Wellfound returned to sign-in. Check your account manually.")
     if path != urlsplit(job.url).path:
-        if path in ("/login", "/users/sign_in"):
-            raise Review(
-                f"{label}: Wellfound returned to sign-in."
-            )
-
         if path.startswith("/jobs/"):
-            raise Review(
-                f"{label}: job URL changed. Check the saved link."
-            )
+            raise ListingReview("The job URL changed. Check the saved link.")
+        raise Review("Wellfound redirected away from the listing. Check sign-in.")
 
-        raise Review(
-            f"{label}: redirected away from the job page."
-        )
 
-    headings = page.locator("h1:visible")
+def _verify_identity(page, job):
+    _verify_path(page, job)
+    titles = page.locator("h1:visible").all_inner_texts()
+    if len(titles) != 1 or not norm(job.title) or not norm(job.company):
+        raise ListingReview("Could not verify one job title and employer.")
+    if norm(titles[0]) not in {norm(job.title), norm(f"{job.title} at {job.company}")}:
+        raise ListingReview(f"title mismatch. Page shows {titles[0][:90]!r}.")
+    text = norm(page.locator("body").inner_text())
+    if f" {norm(job.company)} " not in f" {text} ":
+        raise ListingReview("Employer mismatch.")
 
-    try:
-        headings.first.wait_for(
-            state="visible",
-            timeout=10000
-        )
-    except PlaywrightTimeout:
-        raise Review(
-            f"{label}: no visible job title after 10 seconds."
-        )
 
-    check(page)
+def _check_prior(page):
+    # A link to the general applications tab is not a job's status.
+    # Treat visible standalone labels, disabled buttons and unclear cases
+    # as reasons to stop. Do not infer that an application was confirmed.
+    for item in page.get_by_text(_PREVIOUS).all():
+        if not item.is_visible():
+            continue
+        nav_tab = item.evaluate("""el => {
+          const link = el.closest('a[href]');
+          if (!link || !link.closest('nav,[role="navigation"]')) return false;
+          const dest = new URL(link.href, location.href);
+          return dest.origin === location.origin &&
+            /^\\/(?:jobs\\/)?(?:applications|applied)\\/?$/.test(dest.pathname) &&
+            !dest.search && !dest.hash &&
+            link.innerText.trim().toLowerCase() === 'applied';
+        }""")
+        if not nav_tab:
+            raise ListingReview("Possible prior application. Verify this role in Wellfound.")
+    if page.get_by_role("button", name=_PREVIOUS).count():
+        raise ListingReview("Possible prior application. Verify this role in Wellfound.")
 
-    if urlsplit(page.url).path.rstrip("/") != path:
-        raise Review(
-            f"{label}: page redirected while loading."
-        )
 
-    titles = headings.all_inner_texts()
-
-    if len(titles) != 1 or not norm(job.title):
-        raise Review(
-            f"{label}: could not identify one clear job title."
-        )
-
-    if norm(titles[0]) not in {
-        norm(job.title),
-        norm(f"{job.title} at {job.company}"),
-    }:
-        raise Review(
-            f"{label}: title mismatch. Page shows {titles[0][:90]!r}."
-        )
-    if norm(job.company) not in norm(page.locator("body").inner_text()):
-        raise Review("Employer mismatch.")
-    if page.get_by_text(
-        re.compile(
-            r"^(Applied|Already applied|Application sent|Application submitted)$", re.I
-        )
-    ).count():
-        raise Review("Possible earlier application. Verify in your account.")
-    apply = page.get_by_role("button", name=re.compile("^Apply Now$", re.I))
-    if not apply.count():
-        raise Review("No supported Apply Now button.")
-    apply.first.click()
-    check(page)
-    dialog = page.locator(
-        "[role=dialog]:visible, dialog:visible, [aria-modal=true]:visible"
-    )
-    dialog.first.wait_for(timeout=5000)
+def _check_dialog(dialog):
     if (
         dialog.count() != 1
         or dialog.locator(
-            "input:not([type=hidden]),select,[contenteditable=true],[role=combobox],[role=checkbox],[role=radio]"
+            "input:not([type=hidden]),select,[contenteditable=true],[role=combobox],"
+            "[role=checkbox],[role=radio]"
         ).count()
     ):
-        raise Review("Extra questions or a different form. Finish manually.")
+        raise ListingReview("Extra questions or ambiguous form. Finish manually.")
+
+
+def submit(page, job, note, before_send):
+    """None means a preview. No reservation or send action occurs in that mode."""
+    if not re.fullmatch(r"https://wellfound\.com/jobs/\d+[-\w]*", job.url):
+        raise ListingReview("Unsupported application URL.")
+    response = page.goto(job.url, wait_until="domcontentloaded")
+    if response is not None and response.status in (404, 410):
+        raise ListingReview("Listing no longer available.")
+    if response is not None and response.status >= 400:
+        raise Review("Wellfound did not load the listing. Check access manually.")
+    _verify_path(page, job)
+    headings = page.locator("h1:visible")
+    try:
+        headings.first.wait_for(state="visible", timeout=10000)
+    except PlaywrightTimeout:
+        _verify_path(page, job)
+        raise ListingReview("No visible title. Check the listing manually.")
+    _verify_identity(page, job)
+    _check_prior(page)
+    if page.locator(_DIALOG).count():
+        raise Review("A dialog is already open. Check your Wellfound account.")
+    # Never click Apply on a recommendation, navigation link or external form.
+    apply = page.get_by_role("button", name=re.compile("^Apply Now$", re.I))
+    try:
+        apply.first.wait_for(state="visible", timeout=3500)
+    except PlaywrightTimeout:
+        _verify_path(page, job)
+        _check_prior(page)
+        raise ListingReview("No supported Apply Now button.")
+    eligible = []
+    for button in apply.all():
+        if not button.is_visible() or not button.is_enabled():
+            continue
+        if button.evaluate("""el => {
+          if (el.closest('nav,aside,[role="navigation"],a[href]') ||
+              (el.form && el.type === 'submit')) return false;
+          const h = Array.from(document.querySelectorAll('h1')).find(h => h.getClientRects().length);
+          if (!h) return false;
+          let box = el.parentElement;
+          while (box && !box.contains(h)) box = box.parentElement;
+          if (!box) return false;
+          const jobs = Array.from(box.querySelectorAll('a[href*="/jobs/"]'));
+          return !jobs.some(a => {
+            const path = new URL(a.href, location.href).pathname;
+            return /^\\/jobs\\/\\d/.test(path) && path !== location.pathname;
+          });
+        }"""):
+            eligible.append(button)
+    if not eligible:
+        raise ListingReview("No unambiguous Apply Now button for this role.")
+    _verify_identity(page, job)
+    _check_prior(page)
+    eligible[0].click()
+    _verify_path(page, job)
+    dialog = page.locator(_DIALOG)
+    try:
+        dialog.first.wait_for(timeout=6000)
+    except PlaywrightTimeout:
+        _verify_path(page, job)
+        _check_prior(page)
+        raise ListingReview("No supported application dialog. Check the role manually.")
+    _check_dialog(dialog)
     field = dialog.locator("textarea:visible")
     if field.count() != 1 or not note.strip():
-        raise Review("A saved introduction and one note field are required.")
+        raise ListingReview("A saved introduction and one note field are required.")
     label = field.evaluate(
         "e => [e.name,e.placeholder,e.getAttribute('aria-label'),...Array.from(e.labels||[]).map(l=>l.innerText)].join(' ')"
     )
-    if not re.search(
-        r"note|introduction|cover.?letter|message|interested|interest in", label, re.I
-    ):
-        raise Review("Check the application question manually.")
-    field.fill(note.replace("{role}", job.title).replace("{company}", job.company))
+    if not re.search(r"note|introduction|cover.?letter|message|interested|interest in", label, re.I):
+        raise ListingReview("Check the application question manually.")
+    message = note.replace("{role}", job.title).replace("{company}", job.company)
+    field.fill(message)
     button = dialog.get_by_role("button", name=re.compile("^Send Application$", re.I))
-    if button.count() != 1 or not button.is_enabled():
-        raise Review("Send button unavailable.")
-    check(page)
-    receipt = page.get_by_text(
-        re.compile(
-            r"^(?:Your )?application (?:has been |was )?(?:successfully )?(?:sent|submitted)(?: successfully)?[.!]?$|^You have successfully applied[.!]?$",
-            re.I,
-        )
-    )
-    if receipt.count():
-        raise Review("Existing confirmation on page. Check manually.")
+    if button.count() != 1 or not button.is_enabled() or field.input_value() != message:
+        raise ListingReview("Send button unavailable or introduction incomplete.")
+    _verify_path(page, job)
+    _check_dialog(dialog)
+    _check_prior(page)
+    receipt = page.get_by_text(_RECEIPT).filter(visible=True)
     if before_send is None:
         return "Supported form found. Stopped before Send Application."
     before_send()
+    _verify_path(page, job)
+    _check_dialog(dialog)
+    _check_prior(page)
+    if field.input_value() != message:
+        raise Review("Introduction changed. Verify manually.")
     button.click()
     receipt.first.wait_for(state="visible", timeout=9000)
-    if page.url.split("?")[0].rstrip("/") != job.url:
-        raise Review("Check the submission in your Wellfound account.")
+    _verify_path(page, job)
     return receipt.first.inner_text()[:120]
