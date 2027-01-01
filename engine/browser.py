@@ -111,10 +111,56 @@ def submit(page, job, note, before_send):
         raise Review("Unsupported application URL.")
     page.goto(job.url, wait_until="domcontentloaded")
     check(page)
-    if page.url.split("?")[0].rstrip("/") != job.url or norm(
-        page.locator("h1").first.inner_text()
-    ) != norm(job.title):
-        raise Review("Listing changed. Check the role before applying.")
+        from playwright.sync_api import TimeoutError as PlaywrightTimeout
+
+    label = f"{job.company} — {job.title}"
+    path = urlsplit(page.url).path.rstrip("/")
+
+    if path != urlsplit(job.url).path:
+        if path in ("/login", "/users/sign_in"):
+            raise Review(
+                f"{label}: Wellfound returned to sign-in."
+            )
+
+        if path.startswith("/jobs/"):
+            raise Review(
+                f"{label}: job URL changed. Check the saved link."
+            )
+
+        raise Review(
+            f"{label}: redirected away from the job page."
+        )
+
+    headings = page.locator("h1:visible")
+
+    try:
+        headings.first.wait_for(
+            state="visible",
+            timeout=10000
+        )
+    except PlaywrightTimeout:
+        raise Review(
+            f"{label}: no visible job title after 10 seconds."
+        )
+
+    check(page)
+
+    if urlsplit(page.url).path.rstrip("/") != path:
+        raise Review(
+            f"{label}: page redirected while loading."
+        )
+
+    titles = headings.all_inner_texts()
+
+    if len(titles) != 1 or not norm(job.title):
+        raise Review(
+            f"{label}: could not identify one clear job title."
+        )
+
+    if norm(titles[0]) != norm(job.title):
+        raise Review(
+            f"{label}: title mismatch. Page shows {titles[0][:90]!r}."
+        )
     if norm(job.company) not in norm(page.locator("body").inner_text()):
         raise Review("Employer mismatch.")
     if page.get_by_text(
