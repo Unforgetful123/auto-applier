@@ -157,7 +157,10 @@ def submit(page, job, note, before_send):
             f"{label}: could not identify one clear job title."
         )
 
-    if norm(titles[0]) != norm(job.title):
+    if norm(titles[0]) not in {
+        norm(job.title),
+        norm(f"{job.title} at {job.company}"),
+    }:
         raise Review(
             f"{label}: title mismatch. Page shows {titles[0][:90]!r}."
         )
